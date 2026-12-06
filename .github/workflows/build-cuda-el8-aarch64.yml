@@ -24,8 +24,7 @@ name: Build Strata engine (EL8 / aarch64 / CUDA 13 / NVFP4)
 # Deliverables (all tar.gz, no RPM):
 #   1. strata-engine-<ver>-el8-aarch64-cuda13-nvfp4.tar.gz
 #      The C++ engine in Strata's own engine-component layout: strata,
-#      strata-vision (when built), libstrata_kq.so (only in a
-#      -DSTRATA_MMQ=ON build), the CUDA runtime libraries, EL8's
+#      strata-vision (when built), the CUDA runtime libraries, EL8's
 #      libstdc++/libgomp, BUILD.json, SYSTEM-LIBS.txt, engine-component.json,
 #      DEPLOY.txt and the two check scripts.
 #      There is no strata-dsv41 any more: this tree is 0.2.14, where DeepSeek
@@ -63,7 +62,7 @@ on:
         default: '120-real'
         type: string
       build_vision:
-        description: 'Also build strata-vision (image encoder). Needs a one-off download of the pinned llama.cpp for mtmd; the artifact itself stays offline.'
+        description: "Also build strata-vision (image encoder). Since 0.2.16 it is Strata's own Qwen tower, with no llama.cpp download."
         required: false
         default: 'true'
         type: string
@@ -189,22 +188,15 @@ jobs:
           echo "$CUDA_HOME/bin" >> "$GITHUB_PATH"
           "$CUDA_HOME/bin/nvcc" --version
 
-      # Strata vendors a trimmed ggml in third_party/strata-ggml. Leaving
-      # STRATA_GGML_DIR unset uses it, so the ENGINE needs NO llama.cpp download
-      # (setup.py's get_llama_cpp / the CI backends.yml fetch are never called).
-      # That same tree carries the trellis MMQ instances, so it is the more
-      # complete source anyway. Only strata-vision needs the full llama.cpp
-      # (mtmd), and that is opt-in below.
+      # Since 0.2.16 the engine CMake project is engine/ and llama.cpp's MMQ
+      # (and libstrata_kq.so) is gone. The Blackwell FP4 MMA unit is Strata's
+      # own strata_pf_fp4, enabled by CUDA 13 + an sm_120 target; no extra
+      # configure flag is needed. Explicit -DSTRATA_ARM64_ARCH keeps the
+      # release build off this target core's unsupported +i8mm default.
       - name: Configure
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          # -DSTRATA_MMQ=ON: llama.cpp's MMQ prompt kernels, and with them the
-          # Blackwell FP4 MMA unit (strata_mmq_w4a4, the sm_120a image) and
-          # libstrata_kq.so. Upstream defaults this OFF ("Build the engine
-          # without llama.cpp's MMQ kernels by default"); this package is for
-          # NVFP4 on an RTX Pro 4000, so it keeps the path the W4A4 cubin check
-          # and DEPLOY.txt below expect. Nothing else about it changes.
-          cmake -S . -B build \
+          cmake -S engine -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=/opt/rh/gcc-toolset-14/root/usr/bin/gcc \
             -DCMAKE_CXX_COMPILER=/opt/rh/gcc-toolset-14/root/usr/bin/g++ \
@@ -216,81 +208,49 @@ jobs:
             -DSTRATA_NATIVE_EXPERTS=ON \
             -DSTRATA_PORTABLE=ON \
             -DSTRATA_Q6K_EXPERTS=ON \
-            -DSTRATA_MMQ_KQUANTS=ON \
-            -DSTRATA_MMQ=ON \
-            -DGGML_CPU_KLEIDIAI=OFF \
             -DSTRATA_ARM64_ARCH="$ARM64_ARCH" \
             -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
             '-DCMAKE_INSTALL_RPATH=$ORIGIN' \
             -DCMAKE_SHARED_LINKER_FLAGS=-Wl,--disable-new-dtags \
             -DCMAKE_EXE_LINKER_FLAGS=-Wl,--disable-new-dtags \
             "-DCMAKE_CUDA_ARCHITECTURES=$CUDA_ARCHS"
-          # The W4A4 NVFP4 unit is rewritten from 120-real to 120a-real by
-          # cmake/backends/cuda.cmake; everything else stays a plain sm_120
-          # cubin. No PTX: an offline box should not have to JIT.
 
       - name: Build
         run: |
-          # strata_kq (libstrata_kq.so) exists only in a build with llama.cpp's
-          # MMQ, -DSTRATA_MMQ=ON, which is OFF by default since upstream's
-          # "Build the engine without llama.cpp's MMQ kernels by default".
-          # Naming it unconditionally fails with "No rule to make target
-          # 'strata_kq'" (run 43807089380). packaging/engine_targets.sh asks the
-          # configured tree instead, and stops the build if it cannot tell.
-          . packaging/engine_targets.sh
+          # engine_targets.sh asks the configured tree for the real targets;
+          # since 0.2.16 there is no strata_kq target, so this stays correct
+          # across layout changes.
+          . tools/packaging/engine_targets.sh
           targets=$(engine_targets cmake build)
           echo "targets: $targets"
           time cmake --build build --target $targets -j "$JOBS"
           ls -lh build/strata
-          if [ -f build/libstrata_kq.so ]; then ls -lh build/libstrata_kq.so; fi
 
       - name: Check the NVFP4 W4A4 cubin is present
         run: |
-          # w4a4 (Blackwell FP4 MMA) only compiles into an arch-specific
-          # sm_120a image. Without it the engine silently falls back to w4a8,
-          # which is correct but not what this package is for.
+          # Since 0.2.16 the FP4 tensor-core unit is Strata's own strata_pf_fp4,
+          # not llama.cpp's strata_mmq_w4a4. It still only compiles into an
+          # arch-specific sm_120a image, so the cubin check stays the same.
           want=$(printf '%s' "$CUDA_ARCHS" | grep -oE '^[0-9]+' | head -1)
           test -n "$want" || { echo "error: CUDA_ARCHS has no numeric arch: $CUDA_ARCHS"; exit 1; }
           "$CUDA_HOME/bin/cuobjdump" --list-elf build/strata | tee /tmp/elfs.txt
           grep -q "sm_${want}" /tmp/elfs.txt || { echo "error: no sm_${want} cubin in the engine"; exit 1; }
           grep -q "sm_${want}a" /tmp/elfs.txt || { echo "error: no sm_${want}a cubin - the NVFP4 W4A4 unit was not built. Check CMAKE_CUDA_ARCHITECTURES."; exit 1; }
 
-      # strata-vision links llama.cpp's mtmd, which the vendored trimmed ggml
-      # does not carry. This is the only step that reaches out to the network;
-      # the resulting artifact still runs fully offline. Pinned to the same
-      # commit setup.py and .github/workflows/backends.yml use.
-      - name: llama.cpp at the pinned commit (mtmd for strata-vision)
-        if: ${{ (inputs.build_vision || 'true') == 'true' }}
-        run: |
-          commit=$(sed -n 's/^LLAMA_CPP_COMMIT = "\(.*\)"/\1/p' setup.py)
-          test -n "$commit" || { echo "error: LLAMA_CPP_COMMIT not found in setup.py"; exit 1; }
-          mkdir -p third_party/llama.cpp
-          cd third_party/llama.cpp
-          git init -q
-          git remote add origin https://github.com/ggml-org/llama.cpp.git
-          git fetch -q --depth 1 origin "$commit"
-          git checkout -q FETCH_HEAD
-          test -f CMakeLists.txt
-          test -f ggml/CMakeLists.txt
-          echo "llama.cpp at $commit"
-
       - name: Build strata-vision (image encoder)
         if: ${{ (inputs.build_vision || 'true') == 'true' }}
         run: |
-          # The official flags (packaging/build_cuda_linux.sh / spark/build_engine.sh),
-          # with our EL8 compiler paths, our conservative aarch64 -march and our
-          # CUDA archs. tools/vision sets its own $ORIGIN rpath on Linux.
-          cmake -S tools/vision -B build-vision \
+          # Since 0.2.16 strata-vision is Strata's own Qwen tower: no
+          # llama.cpp/mtmd and no ggml, so there is no network fetch here.
+          # terminal/tools/vision sets its own $ORIGIN rpath on Linux.
+          cmake -S terminal/tools/vision -B build-vision \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=/opt/rh/gcc-toolset-14/root/usr/bin/gcc \
             -DCMAKE_CXX_COMPILER=/opt/rh/gcc-toolset-14/root/usr/bin/g++ \
             -DCMAKE_CUDA_HOST_COMPILER=/opt/rh/gcc-toolset-14/root/usr/bin/g++ \
             -DCMAKE_CUDA_COMPILER="$CUDA_HOME/bin/nvcc" \
             -DCUDAToolkit_ROOT="$CUDA_HOME" \
-            -DLLAMA_DIR="$GITHUB_WORKSPACE/third_party/llama.cpp" \
             -DSTRATA_VISION_CUDA=ON -DSTRATA_PORTABLE=ON \
-            -DGGML_CUDA_NCCL=OFF -DGGML_CPU_KLEIDIAI=OFF \
-            -DGGML_CPU_ARM_ARCH="$ARM64_ARCH" \
             "-DCMAKE_CUDA_ARCHITECTURES=$CUDA_ARCHS"
           cmake --build build-vision --target strata-vision -j "$JOBS"
           ls -lh build-vision/bin/strata-vision
@@ -299,7 +259,6 @@ jobs:
         run: |
           mkdir -p stage/engine
           cp -a build/strata stage/engine/
-          if [ -f build/libstrata_kq.so ]; then cp -a build/libstrata_kq.so stage/engine/; fi
           if [ -f build-vision/bin/strata-vision ]; then cp -a build-vision/bin/strata-vision stage/engine/; fi
 
           # One numeric arch list drives the manifest's --arch, BUILD.json's
@@ -321,22 +280,14 @@ jobs:
           # collect_libs.py walks ldd's closure and copies everything the
           # distribution does not own (the CUDA libraries) under its soname.
           # libcuda.so.1 is a driver library and is deliberately never copied.
-          "$PYTHON" packaging/collect_libs.py \
+          "$PYTHON" tools/packaging/collect_libs.py \
             --binary build/strata --search "$CUDA_HOME/lib64" \
             --out stage/engine --also 'libcublasLt.so*'
-          # libstrata_kq.so is dlopen'd, so its imports are not in strata's
-          # closure. Same --out: collect_libs.py de-duplicates by soname.
-          if [ -f build/libstrata_kq.so ]; then
-            "$PYTHON" packaging/collect_libs.py \
-              --binary build/libstrata_kq.so --search "$CUDA_HOME/lib64" \
-              --out stage/engine
-          fi
-          # The reader is a separate program with its own ldd closure (ggml-cuda
-          # and mtmd), so it gets the same treatment. package_engine.py's
-          # binary_deps check would refuse an unmet import anyway; collecting
-          # here means that never happens.
+          # The reader is a separate program with its own CUDA ldd closure, so
+          # it gets the same treatment. package_engine.py's binary_deps check
+          # would refuse an unmet import anyway; collecting here prevents that.
           if [ -f stage/engine/strata-vision ]; then
-            "$PYTHON" packaging/collect_libs.py \
+            "$PYTHON" tools/packaging/collect_libs.py \
               --binary stage/engine/strata-vision --search "$CUDA_HOME/lib64" \
               --out stage/engine --also 'libcublasLt.so*'
           fi
@@ -349,7 +300,7 @@ jobs:
           if [ ! -e stage/engine/libstdc++.so.6 ]; then cp -aL /usr/lib64/libstdc++.so.6* stage/engine/; fi
           if [ ! -e stage/engine/libgomp.so.1 ]; then cp -aL /usr/lib64/libgomp.so.1* stage/engine/; fi
 
-          ver=$(sed -n 's/^project(strata VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -1)
+          ver=$(sed -n 's/^[[:space:]]*project([^)]*VERSION[[:space:]]*\([0-9][0-9.]*\).*/\1/p' engine/CMakeLists.txt | head -1)
           cudafull=$("$CUDA_HOME/bin/nvcc" --version | sed -n 's/.*release \([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -1)
           commit=$(git rev-parse HEAD)
           echo "STRATA_VERSION=$ver" >> "$GITHUB_ENV"
@@ -465,13 +416,13 @@ jobs:
           for n in $(echo "$ARCH_NUMBERS" | tr ';' ' '); do arch_args="$arch_args --arch sm_$n"; done
           # --require-dsv41 is gone with the DeepSeek engine (0.2.14 retires
           # DeepSeek V4.1-Flash), and so is strata_control's `dsv41` feed member.
-          "$PYTHON" packaging/package_engine.py \
+          "$PYTHON" tools/packaging/package_engine.py \
             --src stage/engine --backend cuda --platform linux-aarch64 \
             --version "$STRATA_VERSION" --out stage/components \
             --variant cuda13 $arch_args \
             --min-driver "nvidia=$MIN_DRIVER" \
             --build-id "el8-cuda${CUDA_FULL}-$(git rev-parse --short=12 HEAD)" \
-            --include SYSTEM-LIBS.txt --include 'libstrata_kq*' \
+            --include SYSTEM-LIBS.txt \
             --include DEPLOY.txt --include verify-engine.sh --include probe-cpu.sh
           pkg=$(find stage/components -mindepth 1 -maxdepth 1 -type d -print -quit)
           test -n "$pkg"
@@ -479,8 +430,8 @@ jobs:
 
       - name: Verify the package
         run: |
-          "$PYTHON" packaging/package_engine.py --verify "$STRATA_PKG"
-          "$PYTHON" packaging/binary_deps.py "$STRATA_PKG"
+          "$PYTHON" tools/packaging/package_engine.py --verify "$STRATA_PKG"
+          "$PYTHON" tools/packaging/binary_deps.py "$STRATA_PKG"
           sh packaging/el8/verify-engine.sh "$STRATA_PKG" "$GLIBC_MAX"
           echo "== dynamic section of the engine =="
           readelf -d "$STRATA_PKG/strata" | grep -E 'NEEDED|RPATH|RUNPATH'
@@ -529,8 +480,6 @@ jobs:
           tar -tzf "$name" > /tmp/strata-package-list.txt
           vision_note="no (text-only)"
           if [ -f "$STRATA_PKG/strata-vision" ]; then vision_note="yes"; fi
-          kq_note="no (STRATA_MMQ=OFF, the default)"
-          if [ -f "$STRATA_PKG/libstrata_kq.so" ]; then kq_note="yes"; fi
           {
             echo "### Engine package"
             echo ""
@@ -546,7 +495,6 @@ jobs:
             echo "| arm64 -march | $ARM64_ARCH |"
             echo "| min driver | $MIN_DRIVER |"
             echo "| strata-vision | $vision_note |"
-            echo "| libstrata_kq.so | $kq_note |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload engine tar.gz
@@ -592,9 +540,9 @@ jobs:
           # Python 3.11 makes pip pick aarch64 + compatible manylinux tags by
           # itself, including the pure-python any wheels.
           python3.11 -m pip download \
-            -r requirements.txt -d stage/pydeps/wheels \
+            -r terminal/requirements.txt -d stage/pydeps/wheels \
             --only-binary=:all:
-          cp requirements.txt stage/pydeps/
+          cp terminal/requirements.txt stage/pydeps/requirements.txt
           cat > stage/pydeps/install-python-deps.sh <<'EOF'
           #!/bin/sh
           # Offline install of Strata's Python CLI/API-server dependencies.
@@ -612,7 +560,7 @@ jobs:
 
       - name: Make the tar.gz artifact
         run: |
-          ver=$(sed -n 's/^project(strata VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -1)
+          ver=$(sed -n 's/^[[:space:]]*project([^)]*VERSION[[:space:]]*\([0-9][0-9.]*\).*/\1/p' engine/CMakeLists.txt | head -1)
           name="strata-pydeps-${ver}-py311-aarch64-el8.tar.gz"
           tar -czf "$name" -C stage pydeps
           sha256sum "$name" | tee "$name.sha256"
@@ -629,7 +577,7 @@ jobs:
 
   # The Terminal archive: the self-contained Python half of the offline set.
   # It carries a private CPython 3.12.15 and every wheel of
-  # packaging/locks/runtime-linux-aarch64-cp312.txt, so the host needs no system
+  # tools/packaging/locks/runtime-linux-aarch64-cp312.txt, so the host needs no system
   # Python - the production box ships 3.7.9, far below the 3.10 the CLI needs.
   # Engine tar.gz + this archive is the whole install; nothing else is fetched.
   #
@@ -648,7 +596,7 @@ jobs:
     steps:
       - name: System dependencies (EL8 / dnf)
         run: |
-          # packaging/package_terminal.py needs Python 3.10+ itself; EL8's
+          # tools/packaging/package_terminal.py needs Python 3.10+ itself; EL8's
           # python3 is 3.6. The archive's own interpreter is downloaded by the
           # script from its pin and checked against a SHA-256.
           dnf -y install --setopt=install_weak_deps=False \
@@ -661,18 +609,18 @@ jobs:
 
       - name: Build the archive
         run: |
-          # The label is the app/Terminal version (apps/desktop/package.json),
+          # The label is the app/Terminal version (app/desktop/package.json),
           # not the engine's, so `strata --version` inside the bundle and the
-          # asset name agree with the release. Empty: the script reads the
-          # source itself.
-          ver=$(sed -n 's/.*"version": "\([0-9][0-9.]*\)".*/\1/p' apps/desktop/package.json | head -1)
-          if [ -n "$ver" ]; then set -- --version "$ver"; else set --; fi
-          echo "Terminal version: ${ver:-from source}"
+          # asset name agree with the release. It must be passed explicitly:
+          # package_terminal.py's own default reads the engine version.
+          ver=$(sed -n 's/.*"version": "\([0-9][0-9.]*\)".*/\1/p' app/desktop/package.json | head -1)
+          test -n "$ver" || { echo "error: Terminal version not found in app/desktop/package.json" >&2; exit 1; }
+          echo "Terminal version: $ver"
           mkdir -p dist
           # --commit: an archive has no .git, and `strata bench run` records the
           # commit; a standard benchmark without one is nonconforming.
-          python3.11 packaging/package_terminal.py --target linux-aarch64 \
-            "$@" --commit "$GITHUB_SHA" --out dist
+          python3.11 tools/packaging/package_terminal.py --target linux-aarch64 \
+            --version "$ver" --commit "$GITHUB_SHA" --out dist
           cd dist
           for f in strata-terminal-*.tar.gz; do sha256sum "$f" > "$f.sha256"; done
           ls -lh
