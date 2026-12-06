@@ -41,6 +41,7 @@ RULES: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
     # distribution libraries collect_libs.py bundles
     (("libatomic*",), ("libatomic.txt",)),
     (("libgomp*",), ("libgomp.txt",)),
+    (("libstdc++*",), ("libstdc++.txt",)),
     (("libz.so*",), ("libz.txt",)),
 ]
 LIB_PATTERNS = ("*.so", "*.so.*", "*.dll", "*.dylib")
