@@ -61,18 +61,23 @@ jobs:
           - os: ubuntu-24.04
             timeout_scale: 1
             shard: ""
+            artifact: ""
           - os: windows-2022
             timeout_scale: 3
             shard: "1/4"
+            artifact: "1-4"
           - os: windows-2022
             timeout_scale: 3
             shard: "2/4"
+            artifact: "2-4"
           - os: windows-2022
             timeout_scale: 3
             shard: "3/4"
+            artifact: "3-4"
           - os: windows-2022
             timeout_scale: 3
             shard: "4/4"
+            artifact: "4-4"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,6 +103,6 @@ jobs:
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
-          name: snapshot-${{ matrix.os }}${{ matrix.shard && format('-{0}', replace(matrix.shard, '/', '-')) || '' }}
+          name: snapshot-${{ matrix.os }}${{ matrix.artifact && format('-{0}', matrix.artifact) || '' }}
           path: ${{ runner.temp }}/check/*.log
           retention-days: 7
