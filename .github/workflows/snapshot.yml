@@ -98,6 +98,6 @@ jobs:
         if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
-          name: snapshot-${{ matrix.os }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
+          name: snapshot-${{ matrix.os }}${{ matrix.shard && format('-{0}', replace(matrix.shard, '/', '-')) || '' }}
           path: ${{ runner.temp }}/check/*.log
           retention-days: 7
