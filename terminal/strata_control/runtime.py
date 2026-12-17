@@ -1248,26 +1248,24 @@ class Host:
                 "exit_code": code, "error": None if code == 0 else "server_stop_failed"}
 
     def _port_let_go(self, wait: float) -> bool:
-        """True once nothing owns the server's port (checked for up to `wait` seconds); False while something still holds it, or when the port is not known.
-        A bind probe, not a connect: on Windows a connect to a free loopback port times out instead of being refused, so a connect cannot tell a released
-        port from one whose backlog is full; binding succeeds exactly when no socket owns the address."""
+        """True once nothing answers on the server's port (checked for up to `wait` seconds); False while something still listens, or when the port is not known."""
         try:
             host = self.args[self.args.index("--host") + 1]
             port = int(self.args[self.args.index("--port") + 1])
             host = "127.0.0.1" if host in ("0.0.0.0", "::", "") else host
         except (ValueError, IndexError, TypeError):
             return False
-        family = socket.AF_INET6 if ":" in host else socket.AF_INET
         end = time.monotonic() + wait
         while True:
-            with socket.socket(family) as probe:
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # a TIME_WAIT from the old connection is not the server holding the port
-                try:
-                    probe.bind((host, port))
-                except OSError:                              # still held: no socket may bind the address while the server owns it
+            try:
+                # Windows answers a connect to a closed loopback port only after about 2 s (it sends the SYN again first), so a 1 s wait would
+                # call a free port "held" for ever; 3 s is past that and still short of STOP_SETTLE.
+                with socket.create_connection((host, port), timeout=3.0 if WINDOWS else 1.0):
                     pass
-                else:
-                    return True
+            except TimeoutError:                             # something holds the port but does not answer (a full backlog): it is not let go
+                pass
+            except OSError:
+                return True
             if time.monotonic() >= end:
                 return False
             time.sleep(0.25)
