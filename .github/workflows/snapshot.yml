@@ -48,7 +48,7 @@ jobs:
   snapshot:
     name: ${{ matrix.os }}${{ matrix.shard && format(' ({0})', matrix.shard) || '' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -57,13 +57,15 @@ jobs:
         # runs all 51 in 3m20s and Linux CI in 4m25s.  Twice the step's time there; Linux keeps 900 s.
         # 2026-12-15: 80 tests now (Linux CI 9m26s); the Windows job reached 50 of them in the 1800 s and timed out on the pushes of 12-12 to 12-15.  So the Windows job is
         # four jobs, each a quarter of the test files (tools/check --shard, as for the Python tests); the slowest quarter is the drafting round trips, ~3 min on a Linux box.
+        # 2026-12-27 (0.2.44): the suite grew again -- Linux reached 50 tests in 900 s and timed out (run 52051554397), and Windows shard 4/4 timed out at 1800 s on
+        # test_drafting_round_trip.py + test_ling32_chunk_snapshot.py.  Double Linux's step time and double the Windows shards' step time again.
         include:
           - os: ubuntu-24.04
-            timeout_scale: 1
-          - { os: windows-2022, timeout_scale: 2, shard: "1/4" }
-          - { os: windows-2022, timeout_scale: 2, shard: "2/4" }
-          - { os: windows-2022, timeout_scale: 2, shard: "3/4" }
-          - { os: windows-2022, timeout_scale: 2, shard: "4/4" }
+            timeout_scale: 2
+          - { os: windows-2022, timeout_scale: 4, shard: "1/4" }
+          - { os: windows-2022, timeout_scale: 4, shard: "2/4" }
+          - { os: windows-2022, timeout_scale: 4, shard: "3/4" }
+          - { os: windows-2022, timeout_scale: 4, shard: "4/4" }
     steps:
       - uses: actions/checkout@v4
         with:
