@@ -32,7 +32,10 @@ jobs:
   fake-engine:
     name: Linux / runtime requirements only
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Fork: the terminal/serve unittest suite outgrew the 20m cap around 0.2.43
+    # (upstream has cancelled on every push since 2026-12-25 at ~20m20s);
+    # raised like snapshot.yml's timeout_scale bumps.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
