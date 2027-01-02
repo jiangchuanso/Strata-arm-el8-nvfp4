@@ -64,7 +64,7 @@ jobs:
           PY
       - name: Run full server suite without terminal packages
         shell: bash
-        # Fork, temporary: -v locates the CI-only hang after the tool-routing tests (suite has been
-        # cancelled at the job cap since 0.2.43; revert once the hanging test is identified).
+        # Fork, temporary: pinpoint the CI-only hang (suite cancelled at the job cap since 0.2.43).
+        # The -v run died between test_vision_tool_image and test_vision_workdir; run the suspect alone.
         run: |
-          "$RUNNER_TEMP/strata-runtime-venv/bin/python" -m unittest discover -s terminal/serve -p 'test_*.py' -v
+          timeout 300 "$RUNNER_TEMP/strata-runtime-venv/bin/python" -m unittest discover -s terminal/serve -p 'test_vision_workdir.py' -v
